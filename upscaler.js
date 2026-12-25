@@ -11,6 +11,7 @@ const progressFill = document.getElementById('progressFill');
 const downloadBtn = document.getElementById('downloadBtn');
 
 let selectedFile = null;
+let currentDownloadUrl = null;
 
 sharpnessRange.addEventListener('input', () => {
   sharpVal.textContent = `${sharpnessRange.value}%`;
@@ -30,88 +31,118 @@ videoInput.addEventListener('change', (e) => {
 upscaleBtn.addEventListener('click', async () => {
   if (!selectedFile) return;
 
+  if (currentDownloadUrl) {
+    URL.revokeObjectURL(currentDownloadUrl);
+    currentDownloadUrl = null;
+  }
+
   upscaleBtn.disabled = true;
   downloadBtn.style.display = 'none';
   statusBox.style.display = 'block';
-  statusText.textContent = 'Preparing 4K canvas...';
+  statusText.textContent = 'Preparing video...';
   progressFill.style.width = '5%';
 
   const sourceVideo = document.createElement('video');
-  sourceVideo.src = URL.createObjectURL(selectedFile);
-  sourceVideo.muted = false;
+  const sourceUrl = URL.createObjectURL(selectedFile);
+  sourceVideo.src = sourceUrl;
+  sourceVideo.muted = true; // Prevents browser autoplay & audio-context hang
   sourceVideo.playsInline = true;
 
   await new Promise((resolve) => {
     sourceVideo.onloadedmetadata = resolve;
   });
 
-  const targetHeight = parseInt(resolutionSelect.value, 10);
+  // Cap max dimension to avoid browser RAM crash on CPU
+  let targetHeight = parseInt(resolutionSelect.value, 10);
   const aspectRatio = sourceVideo.videoWidth / sourceVideo.videoHeight;
-  const targetWidth = Math.round((targetHeight * aspectRatio) / 2) * 2;
-  const finalHeight = Math.round(targetHeight / 2) * 2;
+  let targetWidth = Math.round((targetHeight * aspectRatio) / 2) * 2;
+  let finalHeight = Math.round(targetHeight / 2) * 2;
+
+  if (targetWidth > 3840) {
+    targetWidth = 3840;
+    finalHeight = Math.round((3840 / aspectRatio) / 2) * 2;
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = targetWidth;
   canvas.height = finalHeight;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
   const sharpAmount = parseInt(sharpnessRange.value, 10) / 100;
+  const canvasStream = canvas.captureStream(24); // 24 FPS keeps CPU & RAM stable
 
-  // Audio capture setup
-  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  const sourceNode = audioCtx.createMediaElementSource(sourceVideo);
-  const destNode = audioCtx.createMediaStreamDestination();
-  sourceNode.connect(destNode);
+  // Safe codec fallback for Android/Chrome/Safari
+  const possibleTypes = [
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+    'video/webm;codecs=vp8',
+    'video/webm'
+  ];
+  const mimeType = possibleTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
 
-  const canvasStream = canvas.captureStream(30);
-  const audioTracks = destNode.stream.getAudioTracks();
-  if (audioTracks.length > 0) {
-    canvasStream.addTrack(audioTracks[0]);
-  }
+  const recorderOptions = {
+    videoBitsPerSecond: targetHeight >= 2160 ? 16_000_000 : 10_000_000 // Safe bitrate to prevent crash
+  };
+  if (mimeType) recorderOptions.mimeType = mimeType;
 
-  const mimeType = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1')
-    ? 'video/mp4;codecs=avc1'
-    : 'video/webm;codecs=vp9';
-
-  const recorder = new MediaRecorder(canvasStream, {
-    mimeType,
-    videoBitsPerSecond: 35_000_000 // 35 Mbps high-bitrate 4K output
-  });
-
+  const recorder = new MediaRecorder(canvasStream, recorderOptions);
   const chunks = [];
+
   recorder.ondataavailable = (e) => {
-    if (e.data.size > 0) chunks.push(e.data);
+    if (e.data && e.data.size > 0) chunks.push(e.data);
   };
 
   recorder.onstop = () => {
-    const blob = new Blob(chunks, { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    downloadBtn.href = url;
-    downloadBtn.download = `fruxa-${targetHeight}p.${mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
+    const finalType = mimeType || 'video/webm';
+    const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(chunks, { type: finalType });
+    currentDownloadUrl = URL.createObjectURL(blob);
+
+    downloadBtn.href = currentDownloadUrl;
+    downloadBtn.download = `fruxa-${targetHeight}p.${ext}`;
     downloadBtn.style.display = 'block';
-    statusText.textContent = `Done! Exported at ${targetWidth}x${finalHeight}`;
+
+    statusText.textContent = `Done! (${targetWidth}x${finalHeight})`;
     progressFill.style.width = '100%';
     upscaleBtn.disabled = false;
-    audioCtx.close();
+    URL.revokeObjectURL(sourceUrl);
   };
 
-  function applySharpenFilter() {
-    if (sharpAmount <= 0) return;
-    ctx.filter = `contrast(${100 + sharpAmount * 18}%) saturate(${100 + sharpAmount * 10}%)`;
+  let isFinished = false;
+  function finishProcessing() {
+    if (isFinished) return;
+    isFinished = true;
+    statusText.textContent = 'Finalizing file...';
+    setTimeout(() => {
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+    }, 300);
   }
 
-  recorder.start();
-  sourceVideo.play();
+  sourceVideo.onended = finishProcessing;
+  sourceVideo.onerror = () => {
+    statusText.textContent = 'Error reading video. Try a shorter clip.';
+    upscaleBtn.disabled = false;
+  };
+
+  // Record in 1-second chunks so RAM doesn't overflow
+  recorder.start(1000);
+  await sourceVideo.play();
 
   function renderFrame() {
-    if (sourceVideo.paused || sourceVideo.ended) {
-      if (recorder.state === 'recording') recorder.stop();
+    if (isFinished) return;
+
+    if (sourceVideo.ended || sourceVideo.currentTime >= sourceVideo.duration) {
+      finishProcessing();
       return;
     }
 
-    applySharpenFilter();
+    if (sharpAmount > 0) {
+      ctx.filter = `contrast(${100 + sharpAmount * 18}%) saturate(${100 + sharpAmount * 10}%)`;
+    }
     ctx.drawImage(sourceVideo, 0, 0, targetWidth, finalHeight);
 
     const progress = Math.min(99, Math.round((sourceVideo.currentTime / sourceVideo.duration) * 100));
