@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fruxa 4K Video Upscaler</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0b0e14; color: #f1f5f9; min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 20px; }
+    .container { background: #131822; border: 1px solid #242d3d; border-radius: 16px; width: 100%; max-width: 540px; padding: 28px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); }
+    h1 { font-size: 1.5rem; margin-bottom: 6px; background: linear-gradient(90deg, #38bdf8, #818cf8); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    p.sub { color: #94a3b8; font-size: 0.9rem; margin-bottom: 20px; }
+    .upload-box { border: 2px dashed #334155; border-radius: 12px; padding: 30px 15px; text-align: center; cursor: pointer; transition: 0.2s; margin-bottom: 18px; }
+    .upload-box:hover { border-color: #38bdf8; background: rgba(56, 189, 248, 0.05); }
+    .upload-box input { display: none; }
+    .controls { display: grid; gap: 14px; margin-bottom: 20px; }
+    label { font-size: 0.85rem; color: #cbd5e1; display: flex; justify-content: space-between; margin-bottom: 6px; }
+    select, input[type="range"] { width: 100%; background: #1e2533; color: #fff; border: 1px solid #334155; border-radius: 8px; padding: 10px; outline: none; }
+    input[type="range"] { padding: 0; accent-color: #38bdf8; }
+    button { width: 100%; padding: 13px; border: none; border-radius: 10px; font-weight: 600; font-size: 1rem; cursor: pointer; transition: 0.2s; }
+    #upscaleBtn { background: linear-gradient(90deg, #0284c7, #4f46e5); color: white; }
+    #upscaleBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+    #downloadBtn { display: none; background: #10b981; color: #052e16; margin-top: 12px; text-align: center; text-decoration: none; padding: 13px; border-radius: 10px; font-weight: 700; }
+    .status-box { margin-top: 16px; display: none; }
+    .progress-bar { width: 100%; height: 8px; background: #1e2533; border-radius: 99px; overflow: hidden; margin-top: 8px; }
+    .progress-fill { height: 100%; width: 0%; background: #38bdf8; transition: width 0.2s; }
+    .status-text { font-size: 0.85rem; color: #94a3b8; }
+    video { width: 100%; border-radius: 10px; margin-top: 14px; display: none; background: #000; max-height: 240px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Fruxa 4K Video Upscaler</h1>
+    <p class="sub">Browser-based 4K Upscaling & Sharpening (No GPU Needed)</p>
+
+    <label class="upload-box" id="dropZone">
+      <input type="file" id="videoInput" accept="video/*" />
+      <span id="fileName">Click or Drop Video Here (Short Clips Recommended)</span>
+    </label>
+
+    <video id="previewVideo" controls muted playsinline></video>
+
+    <div class="controls">
+      <div>
+        <label>Target Resolution</label>
+        <select id="resolutionSelect">
+          <option value="1080">1080p Full HD (1920px)</option>
+          <option value="1440">2K QHD (2560px)</option>
+          <option value="2160" selected>4K Ultra HD (3840px)</option>
+        </select>
+      </div>
+
+      <div>
+        <label><span>Edge Sharpness</span><span id="sharpVal">40%</span></label>
+        <input type="range" id="sharpnessRange" min="0" max="100" value="40" />
+      </div>
+    </div>
+
+    <button id="upscaleBtn" disabled>Upscale to 4K</button>
+
+    <div class="status-box" id="statusBox">
+      <div class="status-text" id="statusText">Initializing...</div>
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+
+    <a id="downloadBtn" download="upscaled-4k.mp4">Download 4K Video</a>
+  </div>
+
+  <script src="upscaler.js"></script>
+</body>
+</html>
