@@ -36,24 +36,46 @@ upscaleBtn.addEventListener('click', async () => {
     currentDownloadUrl = null;
   }
 
+  let targetHeight = parseInt(resolutionSelect.value, 10);
+  const possibleTypes = [
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm'
+  ];
+  const mimeType = possibleTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  const ext = (mimeType || 'video/mp4').includes('mp4') ? 'mp4' : 'webm';
+
+  // Direct-to-disk stream on supported browsers (prevents RAM crash at 35 Mbps)
+  let fileWritable = null;
+  if ('showSaveFilePicker' in window) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: `fruxa-${targetHeight}p-35mbps.${ext}`,
+        types: [{ description: 'Video File', accept: { [mimeType.split(';')[0] || 'video/mp4']: [`.${ext}`] } }]
+      });
+      fileWritable = await handle.createWritable();
+    } catch (err) {
+      if (err.name === 'AbortError') return; // User cancelled save dialog
+    }
+  }
+
   upscaleBtn.disabled = true;
   downloadBtn.style.display = 'none';
   statusBox.style.display = 'block';
-  statusText.textContent = 'Preparing video...';
+  statusText.textContent = 'Preparing 35 Mbps 4K stream...';
   progressFill.style.width = '5%';
 
   const sourceVideo = document.createElement('video');
   const sourceUrl = URL.createObjectURL(selectedFile);
   sourceVideo.src = sourceUrl;
-  sourceVideo.muted = true; // Prevents browser autoplay & audio-context hang
+  sourceVideo.muted = true;
   sourceVideo.playsInline = true;
 
   await new Promise((resolve) => {
     sourceVideo.onloadedmetadata = resolve;
   });
 
-  // Cap max dimension to avoid browser RAM crash on CPU
-  let targetHeight = parseInt(resolutionSelect.value, 10);
   const aspectRatio = sourceVideo.videoWidth / sourceVideo.videoHeight;
   let targetWidth = Math.round((targetHeight * aspectRatio) / 2) * 2;
   let finalHeight = Math.round(targetHeight / 2) * 2;
@@ -71,40 +93,41 @@ upscaleBtn.addEventListener('click', async () => {
   ctx.imageSmoothingQuality = 'high';
 
   const sharpAmount = parseInt(sharpnessRange.value, 10) / 100;
-  const canvasStream = canvas.captureStream(24); // 24 FPS keeps CPU & RAM stable
-
-  // Safe codec fallback for Android/Chrome/Safari
-  const possibleTypes = [
-    'video/mp4;codecs=avc1',
-    'video/mp4',
-    'video/webm;codecs=vp8',
-    'video/webm'
-  ];
-  const mimeType = possibleTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  const canvasStream = canvas.captureStream(24);
 
   const recorderOptions = {
-    videoBitsPerSecond: targetHeight >= 2160 ? 16_000_000 : 10_000_000 // Safe bitrate to prevent crash
+    videoBitsPerSecond: 35_000_000 // Full 35 Mbps bitrate
   };
   if (mimeType) recorderOptions.mimeType = mimeType;
 
   const recorder = new MediaRecorder(canvasStream, recorderOptions);
   const chunks = [];
+  let writeChain = Promise.resolve();
 
   recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
+    if (e.data && e.data.size > 0) {
+      if (fileWritable) {
+        writeChain = writeChain.then(() => fileWritable.write(e.data));
+      } else {
+        chunks.push(e.data);
+      }
+    }
   };
 
-  recorder.onstop = () => {
-    const finalType = mimeType || 'video/webm';
-    const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
-    const blob = new Blob(chunks, { type: finalType });
-    currentDownloadUrl = URL.createObjectURL(blob);
+  recorder.onstop = async () => {
+    if (fileWritable) {
+      await writeChain;
+      await fileWritable.close();
+      statusText.textContent = `Saved directly to disk! (${targetWidth}x${finalHeight} @ 35 Mbps)`;
+    } else {
+      const blob = new Blob(chunks, { type: mimeType || 'video/mp4' });
+      currentDownloadUrl = URL.createObjectURL(blob);
+      downloadBtn.href = currentDownloadUrl;
+      downloadBtn.download = `fruxa-${targetHeight}p-35mbps.${ext}`;
+      downloadBtn.style.display = 'block';
+      statusText.textContent = `Done! (${targetWidth}x${finalHeight} @ 35 Mbps)`;
+    }
 
-    downloadBtn.href = currentDownloadUrl;
-    downloadBtn.download = `fruxa-${targetHeight}p.${ext}`;
-    downloadBtn.style.display = 'block';
-
-    statusText.textContent = `Done! (${targetWidth}x${finalHeight})`;
     progressFill.style.width = '100%';
     upscaleBtn.disabled = false;
     URL.revokeObjectURL(sourceUrl);
@@ -114,22 +137,19 @@ upscaleBtn.addEventListener('click', async () => {
   function finishProcessing() {
     if (isFinished) return;
     isFinished = true;
-    statusText.textContent = 'Finalizing file...';
+    statusText.textContent = 'Finalizing 35 Mbps file...';
     setTimeout(() => {
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
-      }
+      if (recorder.state !== 'inactive') recorder.stop();
     }, 300);
   }
 
   sourceVideo.onended = finishProcessing;
   sourceVideo.onerror = () => {
-    statusText.textContent = 'Error reading video. Try a shorter clip.';
+    statusText.textContent = 'Error reading video.';
     upscaleBtn.disabled = false;
   };
 
-  // Record in 1-second chunks so RAM doesn't overflow
-  recorder.start(1000);
+  recorder.start(500); // Flush every 0.5s to keep RAM completely free
   await sourceVideo.play();
 
   function renderFrame() {
@@ -147,10 +167,11 @@ upscaleBtn.addEventListener('click', async () => {
 
     const progress = Math.min(99, Math.round((sourceVideo.currentTime / sourceVideo.duration) * 100));
     progressFill.style.width = `${progress}%`;
-    statusText.textContent = `Upscaling to ${targetWidth}x${finalHeight}... ${progress}%`;
+    statusText.textContent = `Upscaling (${targetWidth}x${finalHeight} @ 35 Mbps)... ${progress}%`;
 
     requestAnimationFrame(renderFrame);
   }
 
   renderFrame();
 });
+
