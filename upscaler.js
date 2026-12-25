@@ -2,8 +2,10 @@ const videoInput = document.getElementById('videoInput');
 const fileName = document.getElementById('fileName');
 const previewVideo = document.getElementById('previewVideo');
 const resolutionSelect = document.getElementById('resolutionSelect');
+const fpsSelect = document.getElementById('fpsSelect');
 const sharpnessRange = document.getElementById('sharpnessRange');
 const sharpVal = document.getElementById('sharpVal');
+const keepAudioCheck = document.getElementById('keepAudioCheck');
 const upscaleBtn = document.getElementById('upscaleBtn');
 const statusBox = document.getElementById('statusBox');
 const statusText = document.getElementById('statusText');
@@ -36,41 +38,46 @@ upscaleBtn.addEventListener('click', async () => {
     currentDownloadUrl = null;
   }
 
-  let targetHeight = parseInt(resolutionSelect.value, 10);
+  const targetHeight = parseInt(resolutionSelect.value, 10);
+  const targetFps = parseInt(fpsSelect.value, 10);
+  const keepAudio = keepAudioCheck.checked;
+
   const possibleTypes = [
     'video/mp4;codecs=avc1',
     'video/mp4',
-    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
     'video/webm'
   ];
   const mimeType = possibleTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
   const ext = (mimeType || 'video/mp4').includes('mp4') ? 'mp4' : 'webm';
 
-  // Direct-to-disk stream on supported browsers (prevents RAM crash at 35 Mbps)
+  // Direct-to-disk save on supported browsers to prevent RAM crash at 80 Mbps
   let fileWritable = null;
   if ('showSaveFilePicker' in window) {
     try {
       const handle = await window.showSaveFilePicker({
-        suggestedName: `fruxa-${targetHeight}p-35mbps.${ext}`,
+        suggestedName: `fruxa-${targetHeight}p-${targetFps}fps-80mbps.${ext}`,
         types: [{ description: 'Video File', accept: { [mimeType.split(';')[0] || 'video/mp4']: [`.${ext}`] } }]
       });
       fileWritable = await handle.createWritable();
     } catch (err) {
-      if (err.name === 'AbortError') return; // User cancelled save dialog
+      if (err.name === 'AbortError') return;
     }
   }
 
   upscaleBtn.disabled = true;
   downloadBtn.style.display = 'none';
   statusBox.style.display = 'block';
-  statusText.textContent = 'Preparing 35 Mbps 4K stream...';
+  statusText.textContent = 'Preparing 80 Mbps stream...';
   progressFill.style.width = '5%';
 
   const sourceVideo = document.createElement('video');
   const sourceUrl = URL.createObjectURL(selectedFile);
   sourceVideo.src = sourceUrl;
-  sourceVideo.muted = true;
   sourceVideo.playsInline = true;
+  sourceVideo.muted = !keepAudio;
+  if (keepAudio) sourceVideo.volume = 0.01;
 
   await new Promise((resolve) => {
     sourceVideo.onloadedmetadata = resolve;
@@ -93,14 +100,26 @@ upscaleBtn.addEventListener('click', async () => {
   ctx.imageSmoothingQuality = 'high';
 
   const sharpAmount = parseInt(sharpnessRange.value, 10) / 100;
-  const canvasStream = canvas.captureStream(24);
+  const outputStream = canvas.captureStream(targetFps);
+
+  if (keepAudio) {
+    try {
+      const videoStream = sourceVideo.captureStream ? sourceVideo.captureStream() : sourceVideo.mozCaptureStream?.();
+      if (videoStream) {
+        const audioTracks = videoStream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          outputStream.addTrack(audioTracks[0]);
+        }
+      }
+    } catch (_) {}
+  }
 
   const recorderOptions = {
-    videoBitsPerSecond: 35_000_000 // Full 35 Mbps bitrate
+    videoBitsPerSecond: 80_000_000 // 80 Mbps Ultra-High Bitrate
   };
   if (mimeType) recorderOptions.mimeType = mimeType;
 
-  const recorder = new MediaRecorder(canvasStream, recorderOptions);
+  const recorder = new MediaRecorder(outputStream, recorderOptions);
   const chunks = [];
   let writeChain = Promise.resolve();
 
@@ -118,14 +137,14 @@ upscaleBtn.addEventListener('click', async () => {
     if (fileWritable) {
       await writeChain;
       await fileWritable.close();
-      statusText.textContent = `Saved directly to disk! (${targetWidth}x${finalHeight} @ 35 Mbps)`;
+      statusText.textContent = `Saved! (${targetWidth}x${finalHeight} • ${targetFps} FPS • 80 Mbps)`;
     } else {
       const blob = new Blob(chunks, { type: mimeType || 'video/mp4' });
       currentDownloadUrl = URL.createObjectURL(blob);
       downloadBtn.href = currentDownloadUrl;
-      downloadBtn.download = `fruxa-${targetHeight}p-35mbps.${ext}`;
+      downloadBtn.download = `fruxa-${targetHeight}p-${targetFps}fps-80mbps.${ext}`;
       downloadBtn.style.display = 'block';
-      statusText.textContent = `Done! (${targetWidth}x${finalHeight} @ 35 Mbps)`;
+      statusText.textContent = `Done! (${targetWidth}x${finalHeight} • ${targetFps} FPS • 80 Mbps)`;
     }
 
     progressFill.style.width = '100%';
@@ -137,7 +156,7 @@ upscaleBtn.addEventListener('click', async () => {
   function finishProcessing() {
     if (isFinished) return;
     isFinished = true;
-    statusText.textContent = 'Finalizing 35 Mbps file...';
+    statusText.textContent = 'Finalizing 80 Mbps file...';
     setTimeout(() => {
       if (recorder.state !== 'inactive') recorder.stop();
     }, 300);
@@ -149,7 +168,7 @@ upscaleBtn.addEventListener('click', async () => {
     upscaleBtn.disabled = false;
   };
 
-  recorder.start(500); // Flush every 0.5s to keep RAM completely free
+  recorder.start(250); // Flush every 250ms to handle 80 Mbps safely
   await sourceVideo.play();
 
   function renderFrame() {
@@ -167,11 +186,10 @@ upscaleBtn.addEventListener('click', async () => {
 
     const progress = Math.min(99, Math.round((sourceVideo.currentTime / sourceVideo.duration) * 100));
     progressFill.style.width = `${progress}%`;
-    statusText.textContent = `Upscaling (${targetWidth}x${finalHeight} @ 35 Mbps)... ${progress}%`;
+    statusText.textContent = `Upscaling (${targetWidth}x${finalHeight} @ 80 Mbps)... ${progress}%`;
 
     requestAnimationFrame(renderFrame);
   }
 
   renderFrame();
 });
-
