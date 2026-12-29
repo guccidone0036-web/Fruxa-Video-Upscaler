@@ -29,6 +29,7 @@ function handleFile(file) {
   fileLabel.textContent = `Selected: ${file.name} (${(file.size / 1048576).toFixed(1)} MB)`;
   startBtn.disabled = false;
   downloadBox.style.display = "none";
+  progressWrap.style.display = "none";
 }
 
 function createWebGLProcessor(width, height) {
@@ -104,6 +105,10 @@ startBtn.onclick = async () => {
     alert("Aapka browser WebCodecs support nahi karta. Latest Chrome ya Edge use karein.");
     return;
   }
+  if (typeof MP4Box === "undefined" || typeof Mp4Muxer === "undefined") {
+    alert("Libraries load nahi huin. Internet connection check karke page refresh karein.");
+    return;
+  }
 
   startBtn.disabled = true;
   downloadBox.style.display = "none";
@@ -120,24 +125,11 @@ startBtn.onclick = async () => {
     statusText.textContent = msg;
   };
 
-  let fileWritable = null;
-  if ("showSaveFilePicker" in window) {
-    try {
-      const handle = await window.showSaveFilePicker({
-        suggestedName: `4K_80Mbps_${selectedFile.name.replace(/\.[^/.]+$/, "")}.mp4`,
-        types: [{ description: "MP4 Video", accept: { "video/mp4": [".mp4"] } }]
-      });
-      fileWritable = await handle.createWritable();
-    } catch (e) {
-      console.warn("Direct disk save skipped, using memory stream.");
-    }
-  }
+  updateUI(1, "Reading video file...");
 
   const mp4boxfile = MP4Box.createFile();
   const glProc = createWebGLProcessor(targetW, targetH);
-  const muxerTarget = fileWritable
-    ? new Mp4Muxer.FileSystemWritableFileStreamTarget(fileWritable)
-    : new Mp4Muxer.ArrayBufferTarget();
+  const muxerTarget = new Mp4Muxer.ArrayBufferTarget();
 
   let videoTrack = null;
   let audioTrack = null;
@@ -155,7 +147,7 @@ startBtn.onclick = async () => {
       try {
         videoTrack = info.videoTracks[0];
         audioTrack = info.audioTracks[0];
-        if (!videoTrack) throw new Error("Is video mein valid H.264/HEVC video track nahi mila.");
+        if (!videoTrack) throw new Error("Is video mein valid video track nahi mila.");
 
         totalSamples = videoTrack.nb_samples;
         const srcFps = Math.round(videoTrack.nb_samples / (videoTrack.duration / videoTrack.timescale)) || 30;
@@ -164,7 +156,7 @@ startBtn.onclick = async () => {
         const muxerConfig = {
           target: muxerTarget,
           video: { codec: "avc", width: targetW, height: targetH },
-          fastStart: fileWritable ? false : "in-memory"
+          fastStart: "in-memory"
         };
 
         if (audioTrack) {
@@ -181,8 +173,8 @@ startBtn.onclick = async () => {
           output: (chunk, meta) => {
             muxer.addVideoChunk(chunk, meta);
             encodedCount++;
-            const pct = Math.min(99, Math.round((encodedCount / totalSamples) * 100));
-            updateUI(pct, `Upscaling 4K @ ${targetBitrate / 1e6} Mbps (${encodedCount}/${totalSamples})`);
+            const pct = Math.min(99, Math.max(1, Math.round((encodedCount / totalSamples) * 100)));
+            updateUI(pct, `Upscaling 4K @ ${targetBitrate / 1e6} Mbps — Frame ${encodedCount}/${totalSamples}`);
           },
           error: (e) => reject(e)
         });
@@ -271,7 +263,6 @@ startBtn.onclick = async () => {
   };
 
   try {
-    updateUI(1, "Reading video stream...");
     const chunkSize = 4 * 1024 * 1024;
     let offset = 0;
 
@@ -293,16 +284,13 @@ startBtn.onclick = async () => {
     await encoder.flush();
     muxer.finalize();
 
-    if (fileWritable) {
-      await fileWritable.close();
-      updateUI(100, "Complete! 4K 80 Mbps file seedha aapke folder mein save ho gayi.");
-    } else {
-      const blob = new Blob([muxerTarget.buffer], { type: "video/mp4" });
-      downloadLink.href = URL.createObjectURL(blob);
-      downloadLink.download = `4K_80Mbps_${selectedFile.name.replace(/\.[^/.]+$/, "")}.mp4`;
-      downloadBox.style.display = "block";
-      updateUI(100, "Complete! 4K 80 Mbps video download ke liye ready hai.");
-    }
+    const blob = new Blob([muxerTarget.buffer], { type: "video/mp4" });
+    const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
+    downloadLink.href = URL.createObjectURL(blob);
+    downloadLink.download = `4K_80Mbps_${selectedFile.name.replace(/\.[^/.]+$/, "")}.mp4`;
+    downloadLink.textContent = `Download 4K 80Mbps MP4 (${sizeMB} MB)`;
+    downloadBox.style.display = "block";
+    updateUI(100, `Complete! Final File Size: ${sizeMB} MB`);
   } catch (err) {
     console.error(err);
     updateUI(0, "Error: " + err.message);
