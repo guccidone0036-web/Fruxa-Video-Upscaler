@@ -13,6 +13,29 @@ const downloadLink = document.getElementById("downloadLink");
 
 let selectedFile = null;
 
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = reject;
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureLibraries() {
+  if (typeof MP4Box === "undefined") {
+    try {
+      await loadScript("https://jsdelivr.net");
+    } catch {
+      await loadScript("https://cloudflare.com");
+    }
+  }
+  if (typeof Mp4Muxer === "undefined") {
+    await loadScript("https://jsdelivr.net");
+  }
+}
+
 sharpSlider.oninput = () => (sharpVal.textContent = parseFloat(sharpSlider.value).toFixed(2));
 dropzone.onclick = () => fileInput.click();
 dropzone.ondragover = (e) => e.preventDefault();
@@ -105,19 +128,10 @@ startBtn.onclick = async () => {
     alert("Aapka browser WebCodecs support nahi karta. Latest Chrome ya Edge use karein.");
     return;
   }
-  if (typeof MP4Box === "undefined" || typeof Mp4Muxer === "undefined") {
-    alert("Libraries load nahi huin. Internet connection check karke page refresh karein.");
-    return;
-  }
 
   startBtn.disabled = true;
   downloadBox.style.display = "none";
   progressWrap.style.display = "block";
-
-  const [targetW, targetH] = document.getElementById("resSelect").value.split("x").map(Number);
-  const targetBitrate = Number(document.getElementById("bitrateSelect").value);
-  const fpsChoice = document.getElementById("fpsSelect").value;
-  const sharpness = parseFloat(sharpSlider.value);
 
   const updateUI = (pct, msg) => {
     barFill.style.width = `${pct}%`;
@@ -125,7 +139,21 @@ startBtn.onclick = async () => {
     statusText.textContent = msg;
   };
 
-  updateUI(1, "Reading video file...");
+  try {
+    updateUI(1, "Loading video engine...");
+    await ensureLibraries();
+  } catch (e) {
+    alert("CDN blocked hai ya internet off hai. Ek baar network check karke refresh karein.");
+    startBtn.disabled = false;
+    return;
+  }
+
+  const [targetW, targetH] = document.getElementById("resSelect").value.split("x").map(Number);
+  const targetBitrate = Number(document.getElementById("bitrateSelect").value);
+  const fpsChoice = document.getElementById("fpsSelect").value;
+  const sharpness = parseFloat(sharpSlider.value);
+
+  updateUI(2, "Reading video file...");
 
   const mp4boxfile = MP4Box.createFile();
   const glProc = createWebGLProcessor(targetW, targetH);
@@ -173,7 +201,7 @@ startBtn.onclick = async () => {
           output: (chunk, meta) => {
             muxer.addVideoChunk(chunk, meta);
             encodedCount++;
-            const pct = Math.min(99, Math.max(1, Math.round((encodedCount / totalSamples) * 100)));
+            const pct = Math.min(99, Math.max(2, Math.round((encodedCount / totalSamples) * 100)));
             updateUI(pct, `Upscaling 4K @ ${targetBitrate / 1e6} Mbps — Frame ${encodedCount}/${totalSamples}`);
           },
           error: (e) => reject(e)
